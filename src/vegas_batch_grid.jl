@@ -492,6 +492,7 @@ function _canonicalize_exact_grid_axis!(edges, widths, stored_edges, stored_widt
         span = edges[i + 1] - edges[i]
         isfinite(span) && (iszero(span) || sign(span) == direction) || return false
         width = stored_widths[i]
+        iszero(span) && !iszero(width) && return false
         width isa _GridStorageExact && sign(width) != sign(span) && return false
         widths[i] = span
     end
@@ -560,15 +561,25 @@ end
 
 function _matches_anchored_grid_width(edges, widths)
     a, b = first(edges), last(edges)
-    declared = eltype(widths) === BigFloat ? argmax(precision, widths) : first(widths)
+    declared = first(widths)
     a isa _GridStorageFloat && b isa _GridStorageFloat && declared isa _GridStorageFloat || return false
+    left, right = BigFloat(a; precision = precision(a)), BigFloat(b; precision = precision(b))
     nbins = length(widths)
+    _matches_anchored_grid_width(left, right, nbins, declared) || return false
+    return all(widths) do width
+        width isa _GridStorageFloat || return false
+        # Uniform widths with the same storage format have the same rounding interval.
+        return (typeof(width) === typeof(declared) && precision(width) == precision(declared)) ||
+            _matches_anchored_grid_width(left, right, nbins, width)
+    end
+end
+
+function _matches_anchored_grid_width(left, right, nbins, declared)
     lo, hi, closed_lo, closed_hi = _grid_rounding_interval(declared)
     bits = max(precision(lo), precision(hi)) + ndigits(nbins; base = 2)
     lo, hi = _with_vegas_precision(bits) do
         nbins * lo, nbins * hi
     end
-    left, right = BigFloat(a; precision = precision(a)), BigFloat(b; precision = precision(b))
     return _grid_span_below(right, left, hi, closed_hi) && _grid_span_above(right, left, lo, closed_lo)
 end
 
