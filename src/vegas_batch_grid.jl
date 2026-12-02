@@ -492,6 +492,7 @@ function _canonicalize_exact_grid_axis!(edges, widths, stored_edges, stored_widt
         span = edges[i + 1] - edges[i]
         isfinite(span) && (iszero(span) || sign(span) == direction) || return false
         width = stored_widths[i]
+        iszero(span) && !iszero(width) && return false
         width isa _GridStorageExact && sign(width) != sign(span) && return false
         widths[i] = span
     end
@@ -560,16 +561,25 @@ end
 
 function _matches_anchored_grid_width(edges, widths)
     a, b = first(edges), last(edges)
-    declared = eltype(widths) === BigFloat ? argmax(precision, widths) : first(widths)
-    a isa _GridStorageFloat && b isa _GridStorageFloat && declared isa _GridStorageFloat || return false
-    nbins = length(widths)
-    lo, hi, closed_lo, closed_hi = _grid_rounding_interval(declared)
-    bits = max(precision(lo), precision(hi)) + ndigits(nbins; base = 2)
-    lo, hi = _with_vegas_precision(bits) do
-        nbins * lo, nbins * hi
-    end
+    a isa _GridStorageFloat && b isa _GridStorageFloat || return false
     left, right = BigFloat(a; precision = precision(a)), BigFloat(b; precision = precision(b))
-    return _grid_span_below(right, left, hi, closed_hi) && _grid_span_above(right, left, lo, closed_lo)
+    nbins = length(widths)
+    count_bits = ndigits(nbins; base = 2)
+    checked = Set{Tuple{DataType, Int}}()
+    for width in widths
+        width isa _GridStorageFloat || return false
+        # Equal nominal widths with the same storage type and precision share an interval.
+        storage = (typeof(width), precision(width))
+        storage in checked && continue
+        lo, hi, closed_lo, closed_hi = _grid_rounding_interval(width)
+        bits = max(precision(lo), precision(hi)) + count_bits
+        lo, hi = _with_vegas_precision(bits) do
+            nbins * lo, nbins * hi
+        end
+        _grid_span_below(right, left, hi, closed_hi) && _grid_span_above(right, left, lo, closed_lo) || return false
+        push!(checked, storage)
+    end
+    return true
 end
 
 function _mixed_grid_storage(edges, widths)
