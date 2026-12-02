@@ -755,7 +755,7 @@ end
     end
 end
 
-@testset "Collapsed cells accept only exact zero widths" begin
+@testset "Collapsed cells on axes with exact widths accept only zero widths" begin
     options = (; ncalls = 16, maxiter = 1, alpha = 0.0)
     sample(grid) = MonteCarloIntegration.sample_from_adaptive_grid(grid, 8)
     for (orient, direction) in ((identity, 1), (reverse, -1)), sign in (1, -1)
@@ -767,9 +767,11 @@ end
                 (Float16[1, 1, 2], [-1 // 4096, 1 // 1]),
                 (Float16[1, 1, 2], [1 // 2^50, 1 // 1]),
                 (Float16[1, 1, 2], [big(1) // 4096, big(1) // 1]),
+                (Float16[1, 1, 2], Union{Float16, Int}[Float16(1 // 4096), 1]),
+                (Float16[1, 1, 2], Union{Float16, Int}[Float16(-1 // 4096), 1]),
             )
             points = reshape(orient(sign .* edges), :, 1)
-            declared = reshape(sign * direction .* orient(widths), :, 1)
+            declared = reshape(eltype(widths)[sign * direction * width for width in orient(widths)], :, 1)
             grid = VEGASResult(0.0, 0.0, 0.0, points, declared)
             calls = Ref(0)
             callback(_) = (calls[] += 1; 1.0)
@@ -777,14 +779,19 @@ end
             suffix = rand(UInt64)
             seed!(7713)
             @test_throws ArgumentError vegas(callback, grid; options...)
-            @test calls[] == 0 && rand(UInt64) == suffix
+            @test calls[] == 0
+            @test rand(UInt64) == suffix
             seed!(7713)
             @test_throws ArgumentError sample(grid)
             @test rand(UInt64) == suffix
         end
-        for (edges, widths) in ((Float16[2048, 2048], [0]), (Float16[1, 1, 2], [0 // 1, 1 // 1]))
+        for (edges, widths) in (
+                (Float16[2048, 2048], [0]),
+                (Float16[1, 1, 2], [0 // 1, 1 // 1]),
+                (Float16[1, 1, 2], Union{Float16, Int}[Float16(0), 1]),
+            )
             points = reshape(orient(sign .* edges), :, 1)
-            declared = reshape(sign * direction .* orient(widths), :, 1)
+            declared = reshape(eltype(widths)[sign * direction * width for width in orient(widths)], :, 1)
             raw = VEGASResult(0.0, 0.0, 0.0, points, declared)
             accepted = vegas(Returns(1), raw; options...)
             @test accepted.adaptive_grid == points
@@ -833,15 +840,21 @@ end
                     @test rand(UInt64) == suffix
                 end
             end
-            for points in ([native; hi + 12 * BigFloat(eps(abs(step))) * direction * sign], [lo, lo, native[3], hi])
-                grid = VEGASResult(0.0, 0.0, 0.0, reshape(points, :, 1), fill(step, 3, 1))
+            for (points, widths) in (
+                    ([native; hi + 12 * BigFloat(eps(abs(step))) * direction * sign], fill(step, 3)),
+                    ([lo, lo, native[3], hi], fill(step, 3)),
+                    ([native; hi], Real[step, physical_step, physical_step]),
+                    ([native; hi], Real[physical_step, step, physical_step]),
+                )
+                grid = VEGASResult(0.0, 0.0, 0.0, reshape(points, :, 1), reshape(widths, :, 1))
                 calls = Ref(0)
                 callback(_) = (calls[] += 1; 1.0)
                 seed!(168)
                 suffix = rand(UInt64)
                 seed!(168)
                 @test_throws ArgumentError vegas(callback, grid; options...)
-                @test calls[] == 0 && rand(UInt64) == suffix
+                @test calls[] == 0
+                @test rand(UInt64) == suffix
                 seed!(168)
                 @test_throws ArgumentError sample(grid)
                 @test rand(UInt64) == suffix
@@ -911,6 +924,9 @@ end
             accepts(stored(mixed_edges, Real[compatible; Float16(1)]))
             accepts(stored(Union{Int, Float16}[0, Float16(1), 2], compatible[1:2]))
             accepts(stored(Float16[0, 1, 2], Union{Float16, Rational{Int}}[1 // 1, Float16(1)]))
+
+            tiny = ldexp(one(BigFloat), -25)
+            accepts(stored(BigFloat[0, tiny, 1 + tiny], Union{Float16, Int}[Float16(0), 1]))
 
             for T in (Float64, BigFloat)
                 bridge = Union{T, Rational{Int}}[incompatible[1], T(incompatible[2]), incompatible[3]]
