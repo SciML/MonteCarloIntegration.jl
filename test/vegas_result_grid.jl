@@ -819,11 +819,16 @@ end
             promoted = [lo + i * physical_step for i in 0:2]
             @test native != promoted
             @test T(hi) != hi
-            for prefix in (native, promoted)
-                @testset "$T, sign=$sign, direction=$direction, native=$(prefix === native)" begin
+            compatible_widths = (
+                fill(step, 3),
+                Real[step, Float64(step), step],
+                Real[Float64(step), step, step],
+            )
+            for prefix in (native, promoted), declared in compatible_widths
+                @testset "$T, sign=$sign, direction=$direction, native=$(prefix === native), width types=$(typeof.(declared))" begin
                     edges = reshape([prefix; hi], :, 1)
                     widths = diff(edges; dims = 1)
-                    grid = VEGASResult(0.0, 0.0, 0.0, edges, fill(step, 3, 1))
+                    grid = VEGASResult(0.0, 0.0, 0.0, edges, reshape(declared, :, 1))
                     reference = VEGASResult(0.0, 0.0, 0.0, edges, widths)
                     seed!(7527)
                     expected = vegas(Returns(1), reference; options...)
@@ -840,11 +845,14 @@ end
                     @test rand(UInt64) == suffix
                 end
             end
+            coarse_step = BigFloat(step; precision = precision(T))
             for (points, widths) in (
                     ([native; hi + 12 * BigFloat(eps(abs(step))) * direction * sign], fill(step, 3)),
                     ([lo, lo, native[3], hi], fill(step, 3)),
                     ([native; hi], Real[step, physical_step, physical_step]),
                     ([native; hi], Real[physical_step, step, physical_step]),
+                    ([native; hi], BigFloat[coarse_step, coarse_step, physical_step]),
+                    ([native; hi], BigFloat[physical_step, coarse_step, coarse_step]),
                 )
                 grid = VEGASResult(0.0, 0.0, 0.0, reshape(points, :, 1), reshape(widths, :, 1))
                 calls = Ref(0)

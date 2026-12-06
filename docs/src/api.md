@@ -70,6 +70,10 @@ In a manually supplied grid, an axis with integer or rational widths must have
 one set of edges that fits every edge and width at its stored precision.
 On such an axis, repeated edges require a zero cell width, including when the
 width is stored as a floating-point value.
+Mixed-precision nominal grids can reuse edges formed by native-precision
+arithmetic, including the final edge. An independently anchored final edge can
+also be used when the endpoint span per bin lies in the rounding interval of
+each nominal width at its stored type and precision.
 
 ```@example matrix_batch
 moment(x) = sum(abs2, x) * exp(-sum(abs2, x))
