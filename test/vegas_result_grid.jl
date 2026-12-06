@@ -986,3 +986,68 @@ end
         end
     end
 end
+
+@testset "Exact-width axes reject irrational edges" begin
+    options = (; ncalls = 16, maxiter = 1, alpha = 0.0)
+    stored(edges, widths) = VEGASResult(0.0, 0.0, 0.0, reshape(edges, :, 1), reshape(widths, :, 1))
+    sample(grid) = MonteCarloIntegration.sample_from_adaptive_grid(grid, 16)
+    q = Rational{BigInt}(BigFloat(pi; precision = 256))
+    endpoint = BigFloat(4; precision = 256)
+
+    for (orient, direction) in ((identity, 1), (reverse, -1))
+        widths = direction .* orient([q, 4 - q])
+        grid = stored(orient(Real[0, pi, endpoint]), widths)
+        calls = Ref(0)
+        observe(_) = (calls[] += 1; 1.0)
+        seed!(133)
+        suffix = rand(UInt64)
+        seed!(133)
+        @test_throws ArgumentError vegas(observe, grid; options...)
+        @test calls[] == 0
+        @test rand(UInt64) == suffix
+        seed!(133)
+        @test_throws ArgumentError sample(grid)
+        @test rand(UInt64) == suffix
+
+        compatible = stored(orient(Real[0, q, endpoint]), widths)
+        canonical = vegas(Returns(1), compatible; options...)
+        @test canonical.adaptive_grid == compatible.adaptive_grid
+        @test canonical.grid_spacing == diff(canonical.adaptive_grid; dims = 1)
+        seed!(133)
+        points = sample(compatible)
+        seed!(133)
+        @test points == sample(canonical)
+    end
+end
+
+@testset "Mixed exact and BigFloat widths scale with the bin count" begin
+    function grids(nbins)
+        edges = reshape(Float32.(0:nbins), :, 1)
+        widths = fill(BigFloat(1; precision = 128), nbins, 1)
+        mixed = Matrix{Union{Int, BigFloat}}(widths)
+        mixed[1] = 1
+        return VEGASResult(0.0, 0.0, 0.0, edges, mixed),
+            VEGASResult(0.0, 0.0, 0.0, edges, widths)
+    end
+    function sample(grid)
+        seed!(133)
+        return MonteCarloIntegration.sample_from_adaptive_grid(grid, 4)
+    end
+    function warm(grid)
+        seed!(133)
+        return vegas(Returns(1), grid; ncalls = 16, maxiter = 1, alpha = 0.0)
+    end
+
+    small, _ = grids(512)
+    large, control = grids(1024)
+    @test sample(large) == sample(control)
+    actual, expected = warm(large), warm(control)
+    @test actual.adaptive_grid == expected.adaptive_grid
+    @test actual.grid_spacing == expected.grid_spacing
+    @test actual.integral_estimate == expected.integral_estimate
+
+    sample(small)
+    small_bytes = @allocated sample(small)
+    large_bytes = @allocated sample(large)
+    @test large_bytes < 3 * small_bytes + 1024^2
+end

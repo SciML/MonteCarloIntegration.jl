@@ -167,9 +167,7 @@ match the grid size. Other keywords have the same meaning as in [`vegas`](@ref).
 function vegas(func, previous::VEGASResult; nbins = nothing, kwargs...)
     edges, widths = previous.adaptive_grid, previous.grid_spacing
     return _with_vegas_precision(_stored_grid_precision(edges, widths)) do
-        x, delx = _with_grid_rounding(_grid_coordinate_type(edges, widths)) do
-            _copy_vegas_grid(edges, widths)
-        end
+        x, delx = _copy_vegas_grid(edges, widths)
         grid_bins = size(delx, 1)
         (nbins === nothing || nbins == grid_bins) || throw(ArgumentError("nbins must match the previous grid ($grid_bins)"))
         _vegas(func, view(x, 1, :), view(x, size(x, 1), :), (x, delx); nbins = grid_bins, kwargs...)
@@ -182,7 +180,23 @@ function _copy_vegas_grid(edges, widths)
     nbins, ndim = size(widths)
     nbins > 0 && ndim > 0 && size(edges) == (nbins + 1, ndim) ||
         throw(ArgumentError("the previous grid must have one more edge than width per dimension"))
+    exact_width_axes = map(1:ndim) do dim
+        _has_exact_grid_widths(view(widths, :, dim))
+    end
+    for dim in 1:ndim
+        exact_width_axes[dim] || continue
+        all(x -> x isa _BinaryOrExactVegasValue, view(edges, :, dim)) &&
+            all(x -> x isa _BinaryOrExactVegasValue, view(widths, :, dim)) ||
+            throw(ArgumentError("the previous grid has an exact-width axis with unsupported storage in dimension $dim; use integer, rational, Float16, Float32, Float64, or BigFloat edges and widths"))
+    end
     T = _grid_coordinate_type(edges, widths)
+    return _with_grid_rounding(T) do
+        _copy_vegas_grid(edges, widths, T, exact_width_axes)
+    end
+end
+
+function _copy_vegas_grid(edges, widths, ::Type{T}, exact_width_axes) where {T}
+    nbins = size(widths, 1)
     x, delx = Matrix{T}(edges), Matrix{T}(widths)
     all(isfinite, x) && all(isfinite, delx) ||
         throw(ArgumentError("the previous grid must contain finite edges and widths"))
@@ -201,7 +215,7 @@ function _copy_vegas_grid(edges, widths)
             end
         end
         promoted_widths = view(delx, :, dim)
-        valid = if _has_exact_grid_widths(original_widths)
+        valid = if exact_width_axes[dim]
             _canonicalize_exact_grid_axis!(promoted, promoted_widths, original, original_widths)
         else
             _canonicalize_grid_axis!(promoted, promoted_widths, original, original_widths, rtol)
@@ -221,7 +235,7 @@ function _sampling_grid(result)
     edges, widths = result.adaptive_grid, result.grid_spacing
     T = eltype(edges)
     if _mixed_grid_storage(edges, widths) || T <: _GridStorageExact
-        return _with_grid_rounding(() -> _copy_vegas_grid(edges, widths), _grid_coordinate_type(edges, widths))
+        return _copy_vegas_grid(edges, widths)
     end
     if T === Float64
         _float64_grid_spans_match(edges, widths) || return _copy_vegas_grid(edges, widths)
@@ -345,7 +359,7 @@ end
 
 _grid_edge_interval(edge::_GridStorageFloat) = _grid_rounding_interval(edge)
 
-function _grid_edge_interval(edge)
+function _grid_edge_interval(edge::_GridStorageExact)
     point = _exact_bound(edge)
     return point, point, true, true
 end
@@ -357,8 +371,8 @@ _compare_grid_span(right::Rational, left::Rational, span) = cmp(right - left, sp
 function _grid_edge_limits(edge)
     lo, hi, closed_lo, closed_hi = _grid_edge_interval(edge)
     offset = zero(Rational{BigInt})
-    return (edge = lo, offset = offset, wide = nothing, closed = closed_lo),
-        (edge = hi, offset = offset, wide = nothing, closed = closed_hi)
+    return (edge = lo, offset = offset, dyadic = nothing, closed = closed_lo),
+        (edge = hi, offset = offset, dyadic = nothing, closed = closed_hi)
 end
 
 function _shift_grid_limit(limit, offset::Rational, closed)
@@ -367,12 +381,46 @@ end
 
 function _shift_grid_limit(limit, offset::BigFloat, closed)
     iszero(offset) && return (; limit..., closed = limit.closed && closed)
-    wide = limit.wide === nothing ? BigFloat[] : limit.wide
-    push!(wide, offset)
-    return (; limit..., wide, closed = limit.closed && closed)
+    dyadic = limit.dyadic === nothing ? Tuple{BigInt, Int128}[] : limit.dyadic
+    _accumulate_grid_term!(dyadic, _grid_dyadic_term(offset))
+    return (; limit..., dyadic, closed = limit.closed && closed)
 end
 
 _scaled_grid_term_order((mantissa, exponent)) = exponent + ndigits(mantissa; base = 2)
+
+function _grid_dyadic_term(value::BigFloat)
+    mantissa, exponent = _vegas_weight_significand(value)
+    shift = Int128(exponent) + 1 - ndigits(denominator(mantissa); base = 2)
+    return numerator(mantissa), shift
+end
+
+function _merge_grid_terms(a, b)
+    exponent = min(a[2], b[2])
+    mantissa = (a[1] << (a[2] - exponent)) + (b[1] << (b[2] - exponent))
+    return mantissa, exponent
+end
+
+function _accumulate_grid_term!(terms, term)
+    first_merged = searchsortedfirst(terms, term; by = last)
+    last_merged = first_merged - 1
+    # Keep disjoint bit ranges sparse so their exponent gaps never need storage.
+    while first_merged > 1 && _scaled_grid_term_order(terms[first_merged - 1]) >= term[2]
+        first_merged -= 1
+        term = _merge_grid_terms(term, terms[first_merged])
+        iszero(term[1]) && break
+    end
+    while !iszero(term[1]) && last_merged < length(terms) && _scaled_grid_term_order(term) >= terms[last_merged + 1][2]
+        last_merged += 1
+        term = _merge_grid_terms(term, terms[last_merged])
+    end
+    deleteat!(terms, first_merged:last_merged)
+    if !iszero(term[1])
+        mantissa, exponent = term
+        trailing = trailing_zeros(mantissa)
+        insert!(terms, first_merged, (mantissa >> trailing, exponent + trailing))
+    end
+    return nothing
+end
 
 function _scaled_grid_sum_sign(terms)
     sort!(terms; by = _scaled_grid_term_order)
@@ -382,39 +430,30 @@ function _scaled_grid_sum_sign(terms)
         if _scaled_grid_term_order(a) > _scaled_grid_term_order(b) + ndigits(length(terms) + 1; base = 2)
             return cmp(a[1], 0)
         end
-        exponent = min(a[2], b[2])
-        mantissa = (a[1] << (a[2] - exponent)) + (b[1] << (b[2] - exponent))
-        if !iszero(mantissa)
-            term = (mantissa, exponent)
+        term = _merge_grid_terms(a, b)
+        if !iszero(term[1])
             insert!(terms, searchsortedfirst(terms, term; by = _scaled_grid_term_order), term)
         end
     end
     return isempty(terms) ? 0 : cmp(only(terms)[1], 0)
 end
 
-function _add_grid_term!(terms, value, multiplier)
-    iszero(value) && return nothing
-    mantissa, exponent = _vegas_weight_significand(value)
-    shift = Int128(exponent) + 1 - ndigits(denominator(mantissa); base = 2)
-    push!(terms, (multiplier * numerator(mantissa), shift))
-    return nothing
-end
-
 function _compare_grid_limits(a, b)
     offset = a.offset - b.offset
-    if a.wide === nothing && b.wide === nothing
+    if a.dyadic === nothing && b.dyadic === nothing
         return _compare_grid_span(a.edge, b.edge, -offset)
     end
     terms = Tuple{BigInt, Int128}[]
     for (limit, direction) in ((a, 1), (b, -1))
         if limit.edge isa Rational
             offset += direction * limit.edge
-        else
-            _add_grid_term!(terms, limit.edge, direction)
+        elseif !iszero(limit.edge)
+            mantissa, exponent = _grid_dyadic_term(limit.edge)
+            push!(terms, (direction * mantissa, exponent))
         end
-        limit.wide === nothing && continue
-        for value in limit.wide
-            _add_grid_term!(terms, value, direction)
+        limit.dyadic === nothing && continue
+        for (mantissa, exponent) in limit.dyadic
+            push!(terms, (direction * mantissa, exponent))
         end
     end
     scale = denominator(offset)
