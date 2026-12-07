@@ -561,26 +561,25 @@ end
 
 function _matches_anchored_grid_width(edges, widths)
     a, b = first(edges), last(edges)
-    declared = first(widths)
-    a isa _GridStorageFloat && b isa _GridStorageFloat && declared isa _GridStorageFloat || return false
+    a isa _GridStorageFloat && b isa _GridStorageFloat || return false
     left, right = BigFloat(a; precision = precision(a)), BigFloat(b; precision = precision(b))
     nbins = length(widths)
-    _matches_anchored_grid_width(left, right, nbins, declared) || return false
-    return all(widths) do width
+    count_bits = ndigits(nbins; base = 2)
+    checked = Set{Tuple{DataType, Int}}()
+    for width in widths
         width isa _GridStorageFloat || return false
-        # Uniform widths with the same storage format have the same rounding interval.
-        return (typeof(width) === typeof(declared) && precision(width) == precision(declared)) ||
-            _matches_anchored_grid_width(left, right, nbins, width)
+        # Equal nominal widths with the same storage type and precision share an interval.
+        storage = (typeof(width), precision(width))
+        storage in checked && continue
+        lo, hi, closed_lo, closed_hi = _grid_rounding_interval(width)
+        bits = max(precision(lo), precision(hi)) + count_bits
+        lo, hi = _with_vegas_precision(bits) do
+            nbins * lo, nbins * hi
+        end
+        _grid_span_below(right, left, hi, closed_hi) && _grid_span_above(right, left, lo, closed_lo) || return false
+        push!(checked, storage)
     end
-end
-
-function _matches_anchored_grid_width(left, right, nbins, declared)
-    lo, hi, closed_lo, closed_hi = _grid_rounding_interval(declared)
-    bits = max(precision(lo), precision(hi)) + ndigits(nbins; base = 2)
-    lo, hi = _with_vegas_precision(bits) do
-        nbins * lo, nbins * hi
-    end
-    return _grid_span_below(right, left, hi, closed_hi) && _grid_span_above(right, left, lo, closed_lo)
+    return true
 end
 
 function _mixed_grid_storage(edges, widths)
