@@ -6,6 +6,7 @@ SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 
 [compat]
 Aqua = "0.8"
+MonteCarloIntegration = "0.4.0"
 RecipesBase = "1"
 SciMLTesting = "2.4"
 julia = "1.10"
