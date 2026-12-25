@@ -644,8 +644,15 @@ end
     edges = reshape(Float64[i * width for i in 0:3], :, 1)
     widths = fill(Float64(width), 3, 1)
     historical = MonteCarloIntegration.VEGASResult(0.0, 0.0, 0.0, edges, widths)
-    reused = vegas(Returns(1), historical; ncalls = options.ncalls, maxiter = options.maxiter, alpha = 0.0)
-    @test reused.integral_estimate ≈ 1.0
+    samples = Float64[]
+    reused = vegas(historical; ncalls = options.ncalls, maxiter = options.maxiter, alpha = 0.0) do point
+        push!(samples, only(point))
+        1
+    end
+    # Each sampled bin contributes its width times the number of bins.
+    exact_widths = [Rational{BigInt}(edges[i + 1] - edges[i]) for i in 1:3]
+    expected = sum(x -> 3 * exact_widths[searchsortedlast(vec(edges), x)], samples) / options.ncalls
+    @test reused.integral_estimate == Float64(expected)
     @test edges[2] == Float64(width)
     @test reused.adaptive_grid == edges
     @test reused.grid_spacing == diff(edges; dims = 1)
