@@ -1,6 +1,4 @@
 using Random: rand!
-using Distributions: Uniform
-import QuasiMonteCarlo
 
 struct VEGASResult{T1, T2, T3, T4, T5}
     integral_estimate::T1
@@ -262,7 +260,7 @@ function _sample_adaptive_grid(x, delx, ncalls, ::Type{T}, bits = nothing) where
 
     # Sample `ncalls` points from this grid
     # Uniform sampling in `y` space
-    ymat = T === BigFloat ? rand(BigFloat, ndim, ncalls) : QuasiMonteCarlo.sample(ncalls, zeros(ndim), ones(ndim), Uniform())
+    ymat = T === BigFloat ? rand(BigFloat, ndim, ncalls) : [rand() for _ in 1:ndim, _ in 1:ncalls]
 
     from_y_to_i(y) = min(nbins, floor(Int, nbins * y) + 1)
     delta(y) = y * nbins + 1 - from_y_to_i(y)
